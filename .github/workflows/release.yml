@@ -1,0 +1,72 @@
+name: Release Skills Kit
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Extract version from tag
+        id: tag
+        run: echo "version=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+
+      - name: Extract release notes from CHANGELOG.md
+        id: changelog
+        run: |
+          VERSION="${{ steps.tag.outputs.version }}"
+          {
+            echo 'notes<<EOF'
+            awk "/^## ${VERSION} /{found=1;next} found && /^## /{exit} found{print}" CHANGELOG.md
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check engine-version line was updated alongside skills changes
+        id: gate
+        run: |
+          PREV_TAG=$(git describe --tags --abbrev=0 "${{ steps.tag.outputs.version }}^" 2>/dev/null || echo "")
+          if [[ -z "$PREV_TAG" ]]; then
+            echo "warning=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          CHANGED=$(git diff --name-only "${PREV_TAG}..${{ steps.tag.outputs.version }}")
+          if echo "$CHANGED" | grep -q '^skills/' && ! echo "$CHANGED" | grep -q '^CLAUDE.untoldengine.md$'; then
+            echo "warning=⚠️ Skills changed but the \"Supported engine version\" line in CLAUDE.untoldengine.md wasn't updated — confirm this is still accurate." >> "$GITHUB_OUTPUT"
+          else
+            echo "warning=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Package Skills kit
+        run: |
+          VERSION="${{ steps.tag.outputs.version }}"
+          STAGE_DIR="untold-engine-skills-${VERSION}"
+          mkdir -p "$STAGE_DIR"
+          cp -R skills "$STAGE_DIR/"
+          cp INSTALL.md CLAUDE.untoldengine.md LICENSE CHANGELOG.md "$STAGE_DIR/"
+          zip -r "${STAGE_DIR}.zip" "$STAGE_DIR"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.version }}
+          name: "Release ${{ steps.tag.outputs.version }}"
+          body: |
+            ${{ steps.gate.outputs.warning }}
+
+            ${{ steps.changelog.outputs.notes }}
+          files: untold-engine-skills-${{ steps.tag.outputs.version }}.zip
+          draft: false
+          prerelease: false

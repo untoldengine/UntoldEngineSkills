@@ -1,0 +1,78 @@
+name: Version and Tag
+
+on:
+  push:
+    branches:
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  version-and-tag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (with tags)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Get latest tag
+        id: latest
+        run: |
+          latest_tag=$(git describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null || echo "")
+          if [[ -z "$latest_tag" ]]; then
+            echo "No existing tag found; treating as v0.0.0 base."
+            latest_tag="v0.0.0"
+          else
+            echo "Latest tag: $latest_tag"
+          fi
+          echo "tag=$latest_tag" >> "$GITHUB_OUTPUT"
+
+      - name: Determine version bump
+        id: bump
+        run: |
+          latest_version="${{ steps.latest.outputs.tag }}"
+          commit_log=$(git log --pretty=%B "${latest_version}..HEAD" 2>/dev/null || git log --pretty=%B)
+
+          major=$(echo "$latest_version" | cut -d. -f1 | sed 's/^v//')
+          minor=$(echo "$latest_version" | cut -d. -f2)
+          patch=$(echo "$latest_version" | cut -d. -f3)
+
+          if echo "$commit_log" | grep -qi "\[API Change\]"; then
+            new_version="v$((major + 1)).0.0"
+          elif echo "$commit_log" | grep -qi "\[Feature\]"; then
+            new_version="v$major.$((minor + 1)).0"
+          else
+            # [Patch]/[Bugfix] or no marker at all -> patch bump by default
+            new_version="v$major.$minor.$((patch + 1))"
+          fi
+
+          echo "New version: $new_version"
+          echo "new_version=$new_version" >> "$GITHUB_OUTPUT"
+
+      - name: Install git-cliff
+        uses: taiki-e/install-action@git-cliff
+
+      - name: Update changelog
+        run: |
+          git cliff --unreleased --tag "${{ steps.bump.outputs.new_version }}" --prepend CHANGELOG.md
+
+      - name: Commit changelog and tag release
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md
+          git commit -m "chore(release): ${{ steps.bump.outputs.new_version }} [skip ci]"
+          git tag "${{ steps.bump.outputs.new_version }}"
+          git push origin HEAD:develop
+          git push origin "${{ steps.bump.outputs.new_version }}"
+
+      - name: Trigger Release Workflow
+        uses: benc-uk/workflow-dispatch@v1
+        with:
+          workflow: Release Skills Kit
+          ref: ${{ steps.bump.outputs.new_version }}
+          token: ${{ secrets.GITHUB_TOKEN }}
